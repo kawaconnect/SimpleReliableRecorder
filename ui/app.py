@@ -4221,6 +4221,23 @@ class App(tk.Tk):
     # instant recording starts, before the first disk write has landed).
     STARTUP_GRACE = 5.0
 
+    # Peak below this is digital silence (a muted or dead input), never room noise.
+    SILENT_PEAK = 0.0002
+
+    def _silent_seconds(self):
+        """Seconds every unmuted source has carried only digital silence (0
+        when one has sound, or when every source is muted on purpose)."""
+        now = time.monotonic()
+        try:
+            levels = self.audio_rec.get_levels()
+            muted = {s.label for s in self.audio_rec.sources if getattr(s, "muted", False)}
+        except Exception:
+            return 0.0
+        live = [v for k, v in levels.items() if k not in muted]
+        if not live or max(live) > self.SILENT_PEAK or getattr(self, "_last_sound_mono", None) is None:
+            self._last_sound_mono = now
+        return now - self._last_sound_mono
+
     def _heartbeat_status(self):
         st = {"recording": True}
         age = time.monotonic() - getattr(self, "_record_start_mono", 0.0)
@@ -4239,6 +4256,7 @@ class App(tk.Tk):
                 st["audio_detail"] = "starting up..."
             # During the grace window always report OK so the watchdog waits.
             st["audio_ok"] = healthy or warming_up
+            st["audio_silent_s"] = 0.0 if warming_up else self._silent_seconds()
         else:
             st["audio_ok"] = True
         if self.screen_rec:

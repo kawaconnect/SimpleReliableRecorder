@@ -26,6 +26,7 @@ def _reasons():
             st, b"same", hb, t, 6.0, False)
     out.append(reason)
     for bad in ({"audio_ok": False, "audio_detail": "9.0s since last write"},
+                {"audio_silent_s": 25.0},
                 {"screen_enabled": True, "screen_alive": False},
                 {"screen_enabled": True, "screen_alive": True,
                  "screen_progressing": False}):
@@ -42,7 +43,7 @@ def _reasons():
 class PlainReasonTests(unittest.TestCase):
     def test_every_alert_has_plain_words(self):
         reasons = _reasons()
-        self.assertEqual(len(reasons), 6)
+        self.assertEqual(len(reasons), 7)
         for raw in reasons:
             self.assertTrue(raw)
             plain = watchdog.plain_reason(raw)
@@ -58,3 +59,26 @@ class PlainReasonTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class SilentInputTest(unittest.TestCase):
+    """A device that keeps delivering zeros (muted in the system, dead) is a
+    fault even though audio is still being written; it must persist."""
+
+    def test_silence_alerts_after_two_polls_and_clears_on_sound(self):
+        st = watchdog.WatchdogState()
+        hb = {"recording": True, "audio_ok": True, "audio_silent_s": 0.0}
+        self.assertEqual(watchdog.evaluate_heartbeat(st, b"0", hb, 0.0, 6.0, False)[0], "clear")
+        hb = dict(hb, audio_silent_s=watchdog.SILENT_SECONDS + 1)
+        self.assertEqual(watchdog.evaluate_heartbeat(st, b"1", hb, 1.0, 6.0, False)[0], "wait")
+        action, reason = watchdog.evaluate_heartbeat(st, b"2", hb, 2.0, 6.0, False)
+        self.assertEqual(action, "alert")
+        self.assertIn("muted", watchdog.plain_reason(reason))
+        hb = dict(hb, audio_silent_s=0.0)
+        self.assertEqual(watchdog.evaluate_heartbeat(st, b"3", hb, 3.0, 6.0, False)[0], "clear")
+
+    def test_short_silence_is_not_a_fault(self):
+        st = watchdog.WatchdogState()
+        hb = {"recording": True, "audio_ok": True, "audio_silent_s": watchdog.SILENT_SECONDS - 1}
+        for n in range(5):
+            self.assertEqual(watchdog.evaluate_heartbeat(st, str(n).encode(), hb, float(n), 6.0, False)[0], "clear")

@@ -166,6 +166,10 @@ def spawn_watchdog(session_dir, gui_pid, stale_seconds=6, alert_sound=True,
 # --------------------------------------------------------------------------- #
 # Seconds the GUI gets at startup before a missing heartbeat counts against it.
 HB_GRACE_SECONDS = 4.0
+# Seconds every unmuted input may be digitally silent (a muted or dead device
+# still delivers blocks of zeros, so "audio is being written" stays true)
+# before it counts as a fault. A quiet room is never digitally silent.
+SILENT_SECONDS = 20.0
 
 
 class WatchdogState:
@@ -174,6 +178,7 @@ class WatchdogState:
     def __init__(self):
         self.screen_stall_count = 0
         self.audio_stall_count = 0
+        self.silent_count = 0
         self.hb_missing_polls = 0
         self.hb_stale_polls = 0
         self.last_hb_raw = None
@@ -211,6 +216,7 @@ def evaluate_heartbeat(state, raw, hb, mono_now, stale, in_grace):
         # Not recording: nothing to watch.
         state.screen_stall_count = 0
         state.audio_stall_count = 0
+        state.silent_count = 0
         state.hb_stale_polls = 0
         return "clear", None
 
@@ -243,6 +249,17 @@ def evaluate_heartbeat(state, raw, hb, mono_now, stale, in_grace):
         return "wait", None
     state.audio_stall_count = 0
 
+    # Audio keeps being written, but every unmuted input has carried nothing
+    # but digital silence for a while: a device muted in the system or on the
+    # headset, or one that died without an error. Also must persist.
+    if float(hb.get("audio_silent_s") or 0.0) >= SILENT_SECONDS:
+        state.silent_count += 1
+        if state.silent_count >= 2:
+            return "alert", ("AUDIO is silent (no signal from any unmuted "
+                             "input for %.0fs)." % float(hb["audio_silent_s"]))
+        return "wait", None
+    state.silent_count = 0
+
     if hb.get("screen_enabled") and not hb.get("screen_alive", False):
         # The encoder process is gone. Require it to stay gone for a
         # couple of polls so a momentary auto-restart gap is not flagged.
@@ -274,6 +291,10 @@ _PLAIN_REASONS = (
     ("AUDIO recording stopped",
      ("No sound has been saved for a few seconds. Check that your "
       "microphone is still plugged in, or press Restart recording.")),
+    ("AUDIO is silent",
+     ("Your microphone is recording only silence. It may be muted in "
+      "Windows or on the headset, or unplugged. Check it, or press "
+      "Restart recording.")),
     ("SCREEN recording stopped",
      ("Screen recording stopped unexpectedly. Sound is still being "
       "recorded; press Restart recording to get the screen back.")),
